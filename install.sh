@@ -163,6 +163,89 @@ download() {
     "$source_url"
 }
 
+# Desktop integration is optional. Every downloaded resource is verified against
+# the same release manifest as the executable; old releases still install.
+download_launcher_asset() {
+  asset_name=$1
+  asset_path="$TMP_DIR/$asset_name"
+  asset_hash=$(awk -v filename="$asset_name" '
+    $2 == filename || $2 == "*" filename { count++; checksum = $1 }
+    END { if (count != 1) exit 1; print checksum }
+  ' "$CHECKSUM_PATH") || return 1
+  [ "${#asset_hash}" -eq 64 ] || return 1
+  case "$asset_hash" in *[!0-9A-Fa-f]*) return 1 ;; esac
+  download "$DOWNLOAD_BASE/$asset_name" "$asset_path" || return 1
+  if has_command sha256sum; then
+    actual_hash=$(sha256sum "$asset_path" | awk '{ print $1 }')
+  else
+    actual_hash=$(shasum -a 256 "$asset_path" | awk '{ print $1 }')
+  fi
+  [ "$(printf '%s' "$asset_hash" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$actual_hash" | tr '[:upper:]' '[:lower:]')" ]
+}
+
+install_linux_launcher() {
+  [ -n "${HOME:-}" ] || return 1
+  data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
+  case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac
+  icon_dir="$data_home/icons/hicolor/256x256/apps"
+  app_dir="$data_home/applications"
+  # Newlines in filenames cannot be represented in a desktop entry safely.
+  case "$DESTINATION" in *'
+'*) return 1 ;; esac
+  # The Exec value is quoted; backslashes must survive desktop-entry string
+  # unescaping as well as command-line parsing. Double literal percent signs.
+  desktop_exec=$(printf '%s' "$DESTINATION" | sed 's/\\/\\\\/g; s/["`$]/\\&/g; s/%/%%/g; s/\\/\\\\/g') || return 1
+  download_launcher_asset cytoweave-icon.png || return 1
+  mkdir -p "$icon_dir" "$app_dir" || return 1
+  cp "$TMP_DIR/cytoweave-icon.png" "$icon_dir/cytoweave.png" || return 1
+  cat > "$app_dir/com.github.cytoweave.desktop" <<EOF || return 1
+[Desktop Entry]
+Type=Application
+Name=CytoWeave
+Comment=Flow cytometry analysis
+Exec="$desktop_exec" %F
+Icon=cytoweave
+Terminal=false
+Categories=Science;Biology;
+EOF
+  info "Added CytoWeave to the application menu"
+}
+
+install_macos_launcher() {
+  [ -n "${HOME:-}" ] && has_command ditto || return 1
+  bundle_asset="cytoweave-darwin-$arch.app.zip"
+  download_launcher_asset "$bundle_asset" || return 1
+  apps="$HOME/Applications"
+  mkdir -p "$apps" || return 1
+  stage=$(mktemp -d "$apps/.cytoweave-app.XXXXXX") || return 1
+  target="$apps/CytoWeave.app"
+  if ! ditto -x -k "$TMP_DIR/$bundle_asset" "$stage" ||
+     ! cmp -s "$stage/CytoWeave.app/Contents/MacOS/cytoweave" "$DESTINATION" ||
+     [ ! -f "$stage/CytoWeave.app/Contents/Info.plist" ] ||
+     [ ! -f "$stage/CytoWeave.app/Contents/Resources/CytoWeave.icns" ]; then
+    rm -rf "$stage"
+    return 1
+  fi
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    if ! mv "$target" "$stage/previous.app"; then
+      rm -rf "$stage"
+      return 1
+    fi
+  fi
+  if ! mv "$stage/CytoWeave.app" "$target"; then
+    if [ -e "$stage/previous.app" ] || [ -L "$stage/previous.app" ]; then
+      mv "$stage/previous.app" "$target" || {
+        warn "Previous application retained at $stage/previous.app"
+        return 1
+      }
+    fi
+    rm -rf "$stage"
+    return 1
+  fi
+  rm -rf "$stage"
+  info "Installed the graphical launcher at $target"
+}
+
 info "Installing CytoWeave $VERSION_LABEL for $OS_NAME/$ARCH_NAME"
 info "Downloading $ASSET"
 download "$DOWNLOAD_BASE/$ASSET" "$BINARY_PATH" || error "failed to download $ASSET"
@@ -229,6 +312,11 @@ DEST_TMP=""
 
 info "$INSTALLED_VERSION"
 info "Installed at $DESTINATION"
+
+case "$os" in
+  linux) install_linux_launcher || warn "Desktop launcher unavailable; the CLI executable is installed." ;;
+  darwin) install_macos_launcher || warn "macOS app launcher unavailable; the CLI executable is installed." ;;
+esac
 
 case ":${PATH:-}:" in
   *:"$INSTALL_DIR":*) RUN_COMMAND=cytoweave ;;

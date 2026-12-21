@@ -278,6 +278,9 @@ This installs the latest release as `$HOME/.local/bin/cytoweave`. It checks the
 download's SHA-256 checksum and version, and replaces an existing copy only
 after both checks pass. It does not use `sudo` or change `PATH`; if
 `~/.local/bin` is not on your `PATH`, it prints the full path to run.
+New releases also install an application menu launcher on Linux or a branded
+`CytoWeave.app` in `~/Applications` on macOS, when the verified launcher assets
+are available. The CLI remains available on both systems.
 
 ### Windows
 

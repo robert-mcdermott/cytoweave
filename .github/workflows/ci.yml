@@ -29,6 +29,8 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -race ./...
+      - name: Generate Windows icon resources
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64
       - name: Cross-compile
         run: |
           GOOS=darwin GOARCH=arm64 go build -o /dev/null .

@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-//go:embed web/index.html web/styles.css web/app.js web/favicon.svg web/lib/*.js web/ui/*.js web/workers/*.js
+//go:embed web/index.html web/styles.css web/app.js web/favicon.svg web/favicon.ico web/icon-256.png web/lib/*.js web/ui/*.js web/workers/*.js
 var content embed.FS
 
 var version = "0.8.1"
