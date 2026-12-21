@@ -13,3 +13,4 @@ __pycache__/
 /clients/r/*.tar.gz
 /cytoweave.Rcheck/
 /*.acs
+/rsrc_windows_*.syso

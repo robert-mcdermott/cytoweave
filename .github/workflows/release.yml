@@ -45,6 +45,8 @@ jobs:
           node --test "web/lib/*.test.mjs"
           node validation/fetch.mjs
           node validation/run.mjs --require-data
+      - name: Generate Windows icon resources
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64
       - name: Build
         env:
           CGO_ENABLED: '0'
@@ -57,6 +59,7 @@ jobs:
             if [ "$os" = windows ]; then suffix=".exe"; fi
             GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "dist/cytoweave-$os-$arch$suffix" .
           done
+          python3 packaging/package.py
           cd dist && sha256sum cytoweave-* > SHA256SUMS && cat SHA256SUMS
       - name: Draft the release
         env:

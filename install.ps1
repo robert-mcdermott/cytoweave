@@ -369,6 +369,23 @@ function Invoke-CytoWeaveInstall {
             }
         }
 
+        # Create a Start menu entry using the icon embedded in the installed executable.
+        try {
+            $programs = [Environment]::GetFolderPath('Programs')
+            if ($programs) {
+                New-Item -ItemType Directory -Force -Path $programs | Out-Null
+                $shell = New-Object -ComObject WScript.Shell
+                $shortcut = $shell.CreateShortcut((Join-Path $programs 'CytoWeave.lnk'))
+                $shortcut.TargetPath = $destination
+                $shortcut.WorkingDirectory = $InstallDir
+                $shortcut.IconLocation = "$destination,0"
+                $shortcut.Description = 'CytoWeave flow cytometry analysis'
+                $shortcut.Save()
+            }
+        } catch {
+            Write-Warning "Could not create the Start menu shortcut: $($_.Exception.Message)"
+        }
+
         Write-Host "==> $identity"
         Write-Host "==> Installed at $destination"
         if ($pathUpdated) {
