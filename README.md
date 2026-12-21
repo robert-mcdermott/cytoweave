@@ -1217,7 +1217,8 @@ cytoweave verify [flags] certificate.acs
 | `--host` | `127.0.0.1` | Interface to bind. Keep the default unless you mean to serve other machines (for example `0.0.0.0` on a trusted network), which turns off the DNS-rebinding check |
 | `--data-dir` | user config dir | Folder of the workspace library |
 | `--no-library` | | Keep workspaces in the browser's own storage instead |
-| `--no-cirro` | | Do not offer [Cirro](#cirro): pages may connect only to this program, and Cirro's menus are hidden |
+| `--no-cirro` | | Offline mode: hide [Cirro](#cirro), restrict pages to this program, and disable release checks |
+| `--no-updates` | | Disable GitHub release checks and the self-updater |
 | `--watch` | | Watch a folder for FCS files as they are acquired, and check each one (QC → Live). The folder is only read |
 | `--watch-interval` | `1s` | How often the watched folder is checked |
 | `--remote-control` | | Accept actions from local programs (see below) |
@@ -1390,8 +1391,10 @@ how to run it are in [validation/README.md](validation/README.md).
 
 ## Privacy and security
 
-- Files are parsed and analyzed in the browser. CytoWeave makes no network
-  requests of its own unless you connect it to [Cirro](#cirro); then it talks
+- Files are parsed and analyzed in the browser. The desktop application checks
+  GitHub for published releases; it sends no workspace data, and downloads updates
+  only with your confirmation. Use `--no-updates` to disable these checks.
+  If you connect to [Cirro](#cirro), CytoWeave talks
   only to your Cirro tenant, its sign-in service (Amazon Cognito) and its
   projects' storage (Amazon S3), and uploads only what you save to Cirro.
   Cirro sign-in tokens are kept in memory, not on disk.
@@ -1401,7 +1404,7 @@ how to run it are in [validation/README.md](validation/README.md).
   Content Security Policy, which lets pages connect to this server and to
   Cirro's hosts only (`*.cirro.bio`, `*.amazoncognito.com`, `*.amazonaws.com`).
   Where data must not leave the computer, `--no-cirro` lets pages connect to
-  this server alone and hides Cirro's menus.
+  this server alone, hides Cirro's menus and disables release checks.
 - Remote control is off unless `--remote-control` is given (`cytoweave mcp`
   turns it on for its own session). Actions need a per-session token for
   anything that reads files from disk.
