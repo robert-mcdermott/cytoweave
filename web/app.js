@@ -867,6 +867,7 @@ async function start() {
   // --- Commands (palette) ----------------------------------------------------------------------
 
   app.commands = () => [
+    ...(info?.updates ? [{ label: 'Check for updates', icon: 'download', run: () => checkForUpdate(true), keywords: 'version release upgrade update' }] : []),
     ...MODES.filter((m) => m !== 'sep').map((m) => ({ label: `Go to ${m.label}`, icon: m.icon, run: () => app.setMode(m.id), keywords: m.id })),
     { label: 'Add FCS files', icon: 'file', hint: `${modKey}O`, run: () => app.pickFiles() },
     { label: 'Open a folder of FCS files', icon: 'folder', run: () => app.pickFolder() },
@@ -904,6 +905,104 @@ async function start() {
     { label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?', run: showHelp },
     { label: 'Load every sample', icon: 'download', run: () => app.loadAll() },
   ];
+
+  // Update checks run through the local server, not from the browser or workers.
+  let pendingUpdate = null;
+  let checkingUpdate = false;
+  let applyingUpdate = false;
+  const updateButton = h('button.btn.small', { type: 'button', id: 'cytoweave-update-button', title: 'A new CytoWeave release is available', hidden: true },
+    icon('download'), 'Update');
+  document.getElementById('help-button').before(updateButton);
+  updateButton.addEventListener('click', () => showUpdate(pendingUpdate));
+
+  async function checkForUpdate(manual = false) {
+    if (!info?.updates || checkingUpdate || applyingUpdate) return;
+    checkingUpdate = true;
+    try {
+      const response = await fetch('api/update' + (manual ? '?force=1' : ''), { cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Update check failed');
+      pendingUpdate = result.available ? result : null;
+      updateButton.hidden = !pendingUpdate;
+      if (pendingUpdate) {
+        updateButton.title = 'CytoWeave ' + result.latest + ' is available';
+        if (manual) showUpdate(result);
+        else toast('CytoWeave ' + result.latest + ' is available.', {
+          timeout: 10000, action: { label: 'View update', onClick: () => showUpdate(result) },
+        });
+      } else if (manual) {
+        toast(result.reason || 'CytoWeave is up to date.', { kind: 'ok' });
+      }
+    } catch (error) {
+      if (manual) toast('Could not check for updates: ' + error.message, { kind: 'error' });
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
+  async function showUpdate(result) {
+    if (!result?.available || applyingUpdate) return;
+    const message = h('div', h('p', 'Installed version: ' + result.current + ' · Available: ' + result.latest),
+      h('p', result.canInstall
+        ? 'Save all open workspaces before continuing. CytoWeave will verify the download, replace the running executable in its existing folder, and reconnect this window.'
+        : result.reason),
+      h('p', h('a', { href: result.url, target: '_blank', rel: 'noopener noreferrer' }, 'Release notes and manual downloads')));
+    if (!result.canInstall) {
+      showDialog({ title: 'Update available', content: message });
+      return;
+    }
+    const confirmed = await new Promise((resolve) => showDialog({
+      title: 'Update CytoWeave', content: message,
+      buttons: [{ label: 'Later', ghost: true, value: false }, { label: 'Update and restart', primary: true, value: true }],
+      onClose: (value) => resolve(Boolean(value)),
+    }));
+    if (!confirmed || applyingUpdate) return;
+    if (store.state.busy.size) {
+      toast('Wait until the current analysis or import finishes before updating.', { kind: 'error' });
+      return;
+    }
+    applyingUpdate = true;
+    const status = h('p', 'Saving your workspace…');
+    const dialog = showDialog({ title: 'Updating CytoWeave', content: status, buttons: [], dismissable: false });
+    try {
+      const hasWorkspace = store.ws.samples.length || store.ws.gates.length;
+      await saveNow();
+      if (hasWorkspace && (store.isDirty() || saveState.classList.contains('error'))) {
+        throw new Error('Your workspace could not be saved. Update cancelled.');
+      }
+      status.textContent = 'Downloading and verifying the new executable…';
+      if (hasWorkspace) {
+        try { sessionStorage.setItem('cytoweave-update-workspace', store.ws.id); } catch { /* browser storage may be unavailable */ }
+      }
+      const response = await fetch('api/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CytoWeave-Update': 'confirmed' },
+        body: JSON.stringify({ version: result.latest }),
+      });
+      const body = await response.json();
+      if (!response.ok || !body.restarting) throw new Error(body.error ?? 'Could not prepare the update.');
+      status.textContent = 'Restarting CytoWeave. Keep this window open…';
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const fresh = await detectBackend();
+        if (fresh?.version === result.latest) {
+          location.reload();
+          return;
+        }
+        if (fresh && fresh.session !== info.session && fresh.version === info.version) {
+          toast('The update could not be installed. The previous version was restored.', { kind: 'error', timeout: 10000 });
+          throw new Error('The previous version was restored. Reload this window to reconnect.');
+        }
+      }
+      throw new Error('The program did not reconnect. Launch the same executable again or download the release manually.');
+    } catch (error) {
+      try { sessionStorage.removeItem('cytoweave-update-workspace'); } catch { /* browser storage may be unavailable */ }
+      dialog.close();
+      toast(error.message, { kind: 'error', timeout: 15000 });
+    } finally {
+      applyingUpdate = false;
+    }
+  }
 
   // --- Top bar ----------------------------------------------------------------------------------
 
@@ -1231,7 +1330,15 @@ async function start() {
     if (fcs.length) await importFCSItems(fcs);
     for (const item of items.filter((i) => !fcs.includes(i) && !workspaces.includes(i))) await app.importFiles([asFile(item)]);
   };
-  if (info?.files?.length) await app.openStartupFiles(info.files);
+  let updateWorkspace = null;
+  try {
+    updateWorkspace = sessionStorage.getItem('cytoweave-update-workspace');
+    sessionStorage.removeItem('cytoweave-update-workspace');
+  } catch { /* browser storage may be unavailable */ }
+  if (updateWorkspace) {
+    await app.openWorkspace(updateWorkspace);
+  } else if (info?.files?.length) await app.openStartupFiles(info.files);
+  if (info?.updates) setTimeout(() => checkForUpdate(), 1500);
   if (app.cirro.enabled) app.cirro.resumeSignIn();
   // Programs on this computer (AI agents through "cytoweave mcp") act in this window.
   // A watched folder (cytoweave --watch, or QC → Live): files checked as they are acquired.

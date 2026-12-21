@@ -37,6 +37,7 @@ type config struct {
 	noStore     bool
 	dev         bool
 	noCirro     bool
+	noUpdates   bool
 	showVersion bool
 	files       []string
 	watch       string
@@ -53,6 +54,7 @@ type app struct {
 	files    *localFiles
 	store    *store
 	watch    *folderWatch
+	updates  *updater
 }
 
 func init() {
@@ -65,6 +67,14 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--apply-update" {
+		if err := applyUpdate(os.Args[2:]); err != nil {
+			log.Printf("update failed: %v", err)
+			restartPrevious(os.Args[2:])
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		os.Exit(runMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -107,6 +117,11 @@ func main() {
 	}
 	done := make(chan error, 1)
 	go func() { done <- running.serve() }()
+	cleanupUpdateStage()
+	var restart <-chan *os.File
+	if running.app.updates != nil {
+		restart = running.app.updates.restart
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	select {
@@ -114,6 +129,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("server error: %v", err)
 		}
+	case pipe := <-restart:
+		running.stop(3 * time.Second)
+		_, _ = io.WriteString(pipe, "apply\n")
+		_ = pipe.Close()
 	case <-signals:
 		running.stop(3 * time.Second)
 	case <-running.windowClosed:
@@ -157,6 +176,9 @@ func start(cfg config, out io.Writer) (*runningServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare app: %w", err)
 	}
+	if !cfg.noUpdates && !cfg.noCirro && !cfg.dev && !cfg.remote && !cfg.mcp && isLoopbackName(normalizeHost(cfg.host)) {
+		a.updates = newUpdater(cfg)
+	}
 	handler, err := a.handler()
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare app: %w", err)
@@ -164,6 +186,9 @@ func start(cfg config, out io.Writer) (*runningServer, error) {
 	listener, actualPort, err := listen(cfg.host, cfg.port)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen: %w", err)
+	}
+	if a.updates != nil {
+		a.updates.port = actualPort
 	}
 	url := "http://" + net.JoinHostPort(cfg.host, strconv.Itoa(actualPort))
 	connection := ""
@@ -213,6 +238,7 @@ func parseConfig(args []string) (config, error) {
 	flags.BoolVar(&cfg.noStore, "no-library", false, "do not keep a workspace library on disk (the browser's own storage is used)")
 	flags.BoolVar(&cfg.dev, "dev", false, "serve web/ from the working directory instead of the embedded copy")
 	flags.BoolVar(&cfg.noCirro, "no-cirro", false, "do not connect to Cirro: pages reach only this program, and Cirro's menus are hidden")
+	flags.BoolVar(&cfg.noUpdates, "no-updates", false, "disable release checks and the self-updater")
 	flags.BoolVar(&cfg.showVersion, "version", false, "print the version and exit")
 	flags.StringVar(&cfg.watch, "watch", "", "watch a folder for FCS files as they are acquired (QC → Live), for example the instrument's export folder; it is only read")
 	flags.DurationVar(&cfg.watchEvery, "watch-interval", defaultWatchInterval, "how often the watched folder is checked")
@@ -362,17 +388,21 @@ type info struct {
 	Platform      string      `json:"platform"`
 	Watching      string      `json:"watching,omitempty"`
 	Cirro         bool        `json:"cirro"`
+	Updates       bool        `json:"updates,omitempty"`
 }
 
 func (a *app) registerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
-		body := info{Name: "CytoWeave", Session: a.session, RemoteControl: a.control != nil, Version: version, Mode: "desktop", Files: a.files.opened(), Platform: platformName(), Watching: a.watch.status(0).Folder, Cirro: a.cirro}
+		body := info{Name: "CytoWeave", Session: a.session, RemoteControl: a.control != nil, Version: version, Mode: "desktop", Files: a.files.opened(), Platform: platformName(), Watching: a.watch.status(0).Folder, Cirro: a.cirro, Updates: a.updates != nil}
 		if a.store != nil {
 			body.Library = true
 			body.DataDir = a.store.dir
 		}
 		writeJSON(w, body)
 	})
+	if a.updates != nil {
+		a.updates.register(mux)
+	}
 	mux.HandleFunc("GET /api/local/{index}", a.files.serve)
 	mux.HandleFunc("POST /api/open", a.openPaths)
 	a.watch.register(mux)
